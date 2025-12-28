@@ -1,4 +1,3 @@
-@'
 <#
     replace_signers.ps1
     PowerShell skripta koja automatski zamjenjuje često korištene pozive starog potpisnika
@@ -66,4 +65,3 @@ foreach ($file in $files) {
 Write-Host "Replacement finished. Modified files: $modifiedCount" -ForegroundColor Cyan
 Write-Host "IMPORTANT: Review .bak files if you need to restore originals." -ForegroundColor Yellow
 Write-Host "Now try building the solution and run tests (mock mode). If all good, commit the changes." -ForegroundColor Cyan
-'@ | Set-Content -Encoding UTF8 -Path .\Modernize\upgrade\replace_signers.ps1
