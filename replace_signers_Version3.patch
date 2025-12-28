@@ -1,0 +1,191 @@
+*** Begin Patch
+*** Add File: Modernize/SignAdapter.cs
++using System;
++using System.Security.Cryptography.X509Certificates;
++using System.Xml;
++
++namespace Modernize
++{
++    /// <summary>
++    /// Adapter za kompatibilnost sa starijim pozivima potpisivanja.
++    /// Sadrži više prečaca / uobičajenih potpisa koje stare aplikacije mogu pozivati.
++    /// Sve metode prosljeđuju poziv na Modernize.SignHelper.SignXmlDocument.
++    /// </summary>
++    public static class SignAdapter
++    {
++        /// <summary>
++        /// Uobičajeni naziv: SignXmlDocument(XmlDocument, X509Certificate2)
++        /// </summary>
++        public static void SignXmlDocument(XmlDocument doc, X509Certificate2 cert)
++        {
++            SignHelper.SignXmlDocument(doc, cert);
++        }
++
++        /// <summary>
++        /// Kratki naziv: Sign(XmlDocument, X509Certificate2)
++        /// </summary>
++        public static void Sign(XmlDocument doc, X509Certificate2 cert)
++        {
++            SignHelper.SignXmlDocument(doc, cert);
++        }
++
++        /// <summary>
++        /// Povratna varijanta: potpiši i vrati string (outer xml).
++        /// </summary>
++        public static string SignAndGetXml(XmlDocument doc, X509Certificate2 cert)
++        {
++            SignHelper.SignXmlDocument(doc, cert);
++            return doc.OuterXml;
++        }
++
++        /// <summary>
++        /// Legacy overload: sign by subject name (traži cert u store-u). 
++        /// Koristi se ako stari kod poziva potpis bez prosljeđivanja certifikata.
++        /// </summary>
++        public static void SignBySubjectName(XmlDocument doc, string subjectName)
++        {
++            if (string.IsNullOrEmpty(subjectName)) throw new ArgumentNullException(nameof(subjectName));
++            var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
++            store.Open(OpenFlags.ReadOnly);
++            try
++            {
++                var certs = store.Certificates.Find(X509FindType.FindBySubjectName, subjectName, false);
++                if (certs == null || certs.Count == 0) throw new InvalidOperationException("Certificate not found: " + subjectName);
++                SignHelper.SignXmlDocument(doc, certs[0]);
++            }
++            finally
++            {
++                store.Close();
++            }
++        }
++    }
++}
++
+*** End Patch
+*** Begin Patch
+*** Add File: Modernize/upgrade/replace_signers.ps1
++<#
++    replace_signers.ps1
++    PowerShell skripta koja automatski zamjenjuje često korištene pozive starog potpisnika
++    sa pozivima na Modernize.SignHelper / Modernize.SignAdapter.
++
++    Sigurnost:
++    - Skripta pravi .bak kopiju svake izmijenjene .cs datoteke (backup = originalfilename.cs.bak).
++    - Ne mijenja datoteke u Modernize folderu.
++    - Nakon pokretanja pregledaj izmjene i buildaj projekt prije commita.
++
++    Korištenje:
++    - Pokreni iz root foldera repozitorija:
++        powershell -ExecutionPolicy Bypass -File .\Modernize\upgrade\replace_signers.ps1
++#>
++
++Write-Host "Starting replacement of legacy signing calls..." -ForegroundColor Cyan
++
++$repoRoot = Resolve-Path "."
++$excludePattern = "\\Modernize\\"
++
++# Lista zamjena: key = regex pattern, value = replacement
++$replacements = @(
++    # Common explicit method names -> Modernize.SignAdapter / SignHelper
++    @{ Pattern = '\bOldSignHelper\.SignXmlDocument\s*\('; Replacement = 'Modernize.SignAdapter.SignXmlDocument(' },
++    @{ Pattern = '\bOldSignHelper\.Sign\s*\('; Replacement = 'Modernize.SignAdapter.Sign(' },
++    @{ Pattern = '\bXmlSigner\.Sign\s*\('; Replacement = 'Modernize.SignAdapter.Sign(' },
++    @{ Pattern = '\bDigitalSigner\.SignXml\s*\('; Replacement = 'Modernize.SignAdapter.SignXmlDocument(' },
++    @{ Pattern = '\bSigner\.Sign\s*\('; Replacement = 'Modernize.SignAdapter.Sign(' },
++    @{ Pattern = '\bSignHelper\.SignXmlDocument\s*\('; Replacement = 'Modernize.SignAdapter.SignXmlDocument(' },
++    @{ Pattern = '\bSignInvoice\s*\('; Replacement = 'Modernize.SignAdapter.Sign(' },
++    @{ Pattern = '\bSignRequest\s*\('; Replacement = 'Modernize.SignAdapter.Sign(' },
++    # If legacy code used SignBySubjectName or similar
++    @{ Pattern = '\bSignBySubjectName\s*\('; Replacement = 'Modernize.SignAdapter.SignBySubjectName(' }
++)
++
++# Nađi sve .cs datoteke osim u Modernize folderu
++$files = Get-ChildItem -Path $repoRoot -Recurse -Include *.cs | Where-Object { $_.FullName -notmatch $excludePattern }
++
++$modifiedCount = 0
++foreach ($file in $files) {
++    $text = Get-Content -Raw -LiteralPath $file.FullName
++    $original = $text
++    $newText = $text
++
++    foreach ($r in $replacements) {
++        $pattern = $r.Pattern
++        $replacement = $r.Replacement
++        $newText = [regex]::Replace($newText, $pattern, $replacement)
++    }
++
++    if ($newText -ne $original) {
++        $bakPath = $file.FullName + ".bak"
++        if (-not (Test-Path $bakPath)) {
++            Copy-Item -LiteralPath $file.FullName -Destination $bakPath
++            Write-Host "Backup created: $bakPath"
++        } else {
++            Write-Host "Backup already exists: $bakPath"
++        }
++
++        # Sačuvaj izmjene
++        Set-Content -LiteralPath $file.FullName -Value $newText -Encoding UTF8
++        Write-Host "Modified: $($file.FullName)" -ForegroundColor Green
++        $modifiedCount++
++    }
++}
++
++Write-Host "Replacement finished. Modified files: $modifiedCount" -ForegroundColor Cyan
++Write-Host "IMPORTANT: Review .bak files if you need to restore originals." -ForegroundColor Yellow
++Write-Host "Now try building the solution and run tests (mock mode). If all good, commit the changes." -ForegroundColor Cyan
++
+*** End Patch
+*** Begin Patch
+*** Add File: Modernize/upgrade/README_UPGRADE.md
++````markdown
++# Automatska migracija poziva za potpisivanje (Modernize)
++
++Ovo uputstvo opisuje kako koristiti skriptu `replace_signers.ps1` za automatsku zamjenu starih poziva za potpisivanje XML-a s novim Modernize.SignHelper / SignAdapter pozivima.
++
++Što radi skripta
++- Traži u svim .cs datotekama (osim u Modernize folderu) i zamjenjuje najčešće obrasce:
++  - OldSignHelper.SignXmlDocument(...) -> Modernize.SignAdapter.SignXmlDocument(...)
++  - OldSignHelper.Sign(...) -> Modernize.SignAdapter.Sign(...)
++  - XmlSigner.Sign(...) -> Modernize.SignAdapter.Sign(...)
++  - i slične varijante (vidi replace_signers.ps1)
++- Prije izmjene svake datoteke radi backup u istoj lokaciji s ekstenzijom `.bak` (npr. SomeFile.cs.bak).
++
++Preduvjeti
++- Imati lokalni fork/cloned repo i aktivan branch (npr. poc/modernize-2025).
++- Git i PowerShell pristup.
++
++Kako koristiti (korak-po-korak)
++1. Primijeni patch (ako već nisi):
++   - git apply replace_signers.patch
++   - git add Modernize/upgrade
++   - git commit -m "poc(modernize): add automated replacement script and adapter"
++
++2. Pokreni skriptu iz root foldera repoa:
++   - powershell -ExecutionPolicy Bypass -File .\Modernize\upgrade\replace_signers.ps1
++
++3. Pregledaj izmijenjene datoteke i .bak backupe. Buildaj solution:
++   - Otvori Visual Studio → Build Solution
++   - Riješi eventualne preostale greške (obično su to namespace/using razlike)
++
++4. Testiraj:
++   - Pokreni Modernize/TestConsole u mock modu:
++     - TestConsoleApp.exe
++     - Provjeri generirani soap-mock.xml
++
++5. Ako je sve u redu, commitaj i pushaj promjene:
++   - git add -A
++   - git commit -m "poc(modernize): migrate signing calls to Modernize.SignAdapter (automated)"
++   - git push origin poc/modernize-2025
++
++Rollback
++- Ako želiš vratiti originalne fajlove:
++  - za svaku datoteku SomeFile.cs koja je izmijenjena, zamijeni ju originalom:
++    - mv SomeFile.cs.bak SomeFile.cs   (ili ručno iz .bak sadržaja)
++
++Napomena
++- Skripta pokriva uobičajene nazive i obrasce, ali ne može pogoditi svaku custom implementaciju. Ako imaš specifična imena klasa/metoda, dodaj ih u listu $replacements u replace_signers.ps1 prije pokretanja.
++
++````
+
+*** End Patch
+*** End Patch
